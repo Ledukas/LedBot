@@ -13,6 +13,7 @@ command_error_message. Those are noted in TODO.md as fixed.
 """
 
 from datetime import date, datetime, timedelta
+import ipaddress
 import math
 import re
 
@@ -2828,3 +2829,87 @@ def resolve_giveaway_args(
 def filter_eligible_participants(participants: list, winners: list) -> list:
     """Participants who haven't already won before (by .id)."""
     return [p for p in participants if p.id not in winners]
+
+
+# ---------------------------------------------------------------------------
+# Health endpoint (GET /health, served by health.py)
+# ---------------------------------------------------------------------------
+
+# How long Discord may be unreachable before /health reports the bot down. A
+# gateway reconnect usually takes seconds and must not flip the dashboard.
+HEALTH_DISCONNECT_GRACE_SECONDS = 120
+HEALTH_ERROR_WINDOW_SECONDS = 24 * 3600
+HEALTH_ERROR_LINE_LIMIT = 300
+DEFAULT_HEALTH_PORT = 8090
+# The PC running the dashboard. Loopback is always allowed on top of these.
+DEFAULT_HEALTH_ALLOWED_IPS = "192.168.68.111"
+
+
+def health_problems(disconnected_seconds: float | None, loops: dict[str, bool]) -> list[str]:
+    """Why the bot can't do its job right now -- empty when it can.
+
+    Only these make /health answer 503. A failed or interrupted weekly run, or
+    a Firebase error, is reported in the other fields instead: the bot is up
+    and will retry, and a dashboard that is red for a day teaches people to
+    ignore it. disconnected_seconds is None while connected.
+    """
+    problems = []
+    if disconnected_seconds is not None and disconnected_seconds > HEALTH_DISCONNECT_GRACE_SECONDS:
+        problems.append(f"disconnected from Discord for {int(disconnected_seconds)} s")
+    problems.extend(f"{name} is not running" for name, running in loops.items() if not running)
+    return problems
+
+
+def weekly_run_result(ended: bool, snapshot_taken: bool, running: bool) -> str:
+    """The latest weekly attempt as /health reports it: running, interrupted
+    (the process died mid-cycle), taken, or failed."""
+    if running:
+        return "running"
+    if not ended:
+        return "interrupted"
+    return "taken" if snapshot_taken else "failed"
+
+
+def health_error_line(message, error: BaseException | None = None) -> str:
+    """One redacted line for /health's last_error: the log message, plus the
+    exception's type when the record carries one. Not its text, which can hold
+    anything -- a member's name in a KeyError -- and stays in the journal."""
+    text = f"{message}: {type(error).__name__}" if error is not None else str(message)
+    text = " ".join(redact_secrets(text).split())
+    if len(text) > HEALTH_ERROR_LINE_LIMIT:
+        text = text[:HEALTH_ERROR_LINE_LIMIT - 3] + "..."
+    return text
+
+
+def parse_health_port(text: str | None) -> int:
+    """HEALTH_PORT from .env; blank means the default. Raises ValueError."""
+    if text is None or not text.strip():
+        return DEFAULT_HEALTH_PORT
+    port = int(text)
+    if not 1 <= port <= 65535:
+        raise ValueError(f"HEALTH_PORT {port} is not a port number")
+    return port
+
+
+def parse_allowed_addresses(text: str | None) -> tuple:
+    """HEALTH_ALLOWED_IPS from .env: addresses or networks, separated by commas
+    or spaces; blank means the default. Raises ValueError on a bad entry."""
+    if text is None or not text.strip():
+        text = DEFAULT_HEALTH_ALLOWED_IPS
+    return tuple(ipaddress.ip_network(entry, strict=False) for entry in text.replace(',', ' ').split())
+
+
+def address_allowed(remote: str | None, allowed) -> bool:
+    """Whether /health may answer a request from `remote` (aiohttp's
+    request.remote, the socket's peer). Loopback is always allowed -- the
+    Docker health check runs inside the container -- and anything that
+    doesn't parse as an address is refused."""
+    try:
+        address = ipaddress.ip_address(remote)
+    except ValueError:
+        return False
+    if address.version == 6 and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    if address.is_loopback:
+        return True
+    return any(address.version == network.version and address in network for network in allowed)

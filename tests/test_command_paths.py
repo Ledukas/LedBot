@@ -2,6 +2,7 @@
 shares with !mygains, and the rank-role sync. Discord and the game are stubs."""
 
 import asyncio
+import logging
 import sqlite3
 from types import SimpleNamespace
 
@@ -220,3 +221,14 @@ class TestGpRolesKeepsGoing:
 
     def test_a_clean_sync_reports_nothing(self, temp_functions_db):
         assert self.sync([FakeMember(1), FakeMember(2)]) is None
+
+    def test_a_refused_member_is_logged_as_an_error_without_their_name(self, temp_functions_db, caplog):
+        """The error is counted by /health, which shows its message; the name
+        goes in a separate warning for the journal."""
+        refused = FakeMember(1, refuses=True)
+        self.sync([refused, FakeMember(2)])
+
+        errors = [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR]
+        assert errors and all(str(refused) not in message for message in errors)
+        assert any(str(refused) in record.getMessage() for record in caplog.records
+                   if record.levelno == logging.WARNING)

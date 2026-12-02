@@ -17,6 +17,7 @@ is still runnable standalone by hand any time (e.g. over SSH) if ever needed.
 """
 
 import argparse
+import logging
 import sqlite3
 import sys
 from datetime import datetime
@@ -31,6 +32,8 @@ DEFAULT_RETENTION = 52  # ~1 year of backups at the weekly cadence data actually
 # the weekly ones, so a burst of relinks can't push a year of weekly history out.
 MANUAL_STEM = "DatabaseLedBot-manual"
 MANUAL_RETENTION = 20
+
+log = logging.getLogger(__name__)
 
 
 def run_backup(
@@ -67,7 +70,7 @@ def run_backup(
             prune_old_backups(backups_dir, retention, stem)
         except OSError as e:
             # The backup itself succeeded; a failed tidy-up must not say otherwise.
-            print(f"could not prune old backups: {e}", file=sys.stderr)
+            log.error("could not prune old backups: %s", e)
 
     return dest_path
 

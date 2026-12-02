@@ -660,7 +660,7 @@ class TestFailureAdvice:
     """A failure inside the report is not answered with a re-run: the snapshot
     is already taken, and re-running overwrites it with later totals."""
 
-    def test_the_scheduled_run_says_not_to_rerun_and_logs_once(self, weekly, monkeypatch, capsys):
+    def test_the_scheduled_run_says_not_to_rerun_and_logs_once(self, weekly, monkeypatch, caplog):
         monkeypatch.setattr(Functions, "GP_roles", role_sync_crash)
         weekly.taken.clear()
         with freeze_time("2026-10-03 02:10:00"):
@@ -668,7 +668,7 @@ class TestFailureAdvice:
         report, advice = [content for content, _ in weekly.mod.sent]
         assert report == "**Weekly report -- week ending 10/3**"
         assert "don't re-run !GP_weekly" in advice and "503" in advice
-        assert capsys.readouterr().err.count("Traceback (most recent call last)") == 1
+        assert len([record for record in caplog.records if record.exc_info]) == 1
 
     def test_the_manual_run_is_told_the_same(self, weekly, monkeypatch):
         monkeypatch.setattr(Functions, "GP_roles", role_sync_crash)
@@ -714,14 +714,14 @@ class TestScheduledRetries:
         assert "GP_databases" in weekly.calls
         assert weekly.mod.sent[-1][0].startswith("**Weekly report -- week ending 10/3**")
 
-    def test_a_retry_failure_is_only_logged(self, weekly, capsys):
+    def test_a_retry_failure_is_only_logged(self, weekly, caplog):
         weekly.taken.clear()
         weekly.export_error = RuntimeError("Firebase unavailable")
         tick(weekly, "2026-10-03 02:00:00")
         tick(weekly, "2026-10-03 02:10:00")
         assert weekly.calls.count("export") == 2
         assert len(weekly.mod.sent) == 1
-        assert capsys.readouterr().err.count("weekly GP job failed") == 2
+        assert caplog.messages.count("weekly GP job failed") == 2
 
     def test_retries_sign_in_as_retries(self, weekly):
         """So a rejected password pauses them, instead of each retry adding a
@@ -892,7 +892,7 @@ class TestInterruptedRun:
         [(content, _)] = weekly.mod.sent
         assert "week ending 10/3" in content and "never finished" in content
 
-    def test_a_retry_that_died_again_is_logged_not_posted(self, weekly, capsys):
+    def test_a_retry_that_died_again_is_logged_not_posted(self, weekly, caplog):
         """A crash on every attempt would otherwise post a notice per restart,
         up to one every ten minutes all Saturday."""
         weekly.taken.clear()
@@ -902,7 +902,7 @@ class TestInterruptedRun:
         with freeze_time("2026-10-03 03:00:00"):
             asyncio.run(weekly.module.report_interrupted_weekly_run())
         assert weekly.mod.sent == []
-        assert "interrupted again (attempt 2)" in capsys.readouterr().err
+        assert "interrupted again (attempt 2)" in caplog.text
         assert Functions.interrupted_weekly_run() is None
 
     def test_no_promise_of_retries_after_a_rejected_login(self, weekly):

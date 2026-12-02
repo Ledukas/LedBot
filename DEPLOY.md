@@ -67,6 +67,20 @@ If `requirements.txt` changed, run `venv/bin/pip install -r requirements.txt` be
 
 Only one copy of the bot may ever run: they share the Discord token, so a second copy (an old Pi, a test run on a PC) would answer every command twice and write its own snapshots.
 
+## Health endpoint
+
+The bot answers `GET /health` on port 8090 (`HEALTH_PORT` in `.env`) with JSON: 200 when it can do its job, 503 when Discord has been unreachable for over two minutes or a background loop has stopped. A failed weekly run or Firebase errors show in the fields (`weekly`, `errors_24h`, `last_error`) but don't make it 503. Field details are in `CLAUDE.md`.
+
+Only the dashboard PC (`HEALTH_ALLOWED_IPS`, default `192.168.68.111`) and the Pi itself over loopback (`127.0.0.1`, not its own `192.168.68.120`) get an answer; everyone else gets 403. From the PC:
+
+```bash
+curl http://192.168.68.120:8090/health
+```
+
+The error count is in memory and starts again at 0 after a restart. No `.env` change is needed for the defaults.
+
+After a start it answers 503 until the bot has connected and started its loops -- usually seconds, longer if it first posts a notice about an interrupted weekly run. A container health check on it needs a `start_period` (a minute or two) so that isn't counted as failures.
+
 ## Backups
 
 > The weekly job fires at 2 AM **in the Pi's local timezone**, so make sure the Pi's clock and timezone are set correctly (`timedatectl`). The GP snapshot columns are named after the local date, so a wrong timezone shifts which day a week's gains are attributed to.

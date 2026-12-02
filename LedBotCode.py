@@ -7,20 +7,34 @@ import requests
 import urllib3
 from datetime import datetime
 import asyncio
-import sys
-import traceback
 import functools
-from time import time as epoch_now
+import logging
+import math
+from time import monotonic, time as epoch_now
 
 import Functions
+import health
 import logic
 from scripts.backup_db import run_backup, run_manual_backup
 
 load_dotenv()
 
+log = logging.getLogger("ledbot")
+# Attached to the root logger when the bot runs (not on import, where tests
+# would stack copies); GET /health reads its count and newest line.
+recent_errors = health.RecentErrors()
+
 TOKEN = os.environ.get('TOKEN')
 prefix = '!'
-bot = commands.Bot(command_prefix=prefix, intents=discord.Intents.all())
+class LedBot(commands.Bot):
+    async def close(self):
+        # discord.py has no teardown hook to match setup_hook, where the
+        # health server is started; bot.run closes the bot on every exit.
+        await stop_health_server()
+        await super().close()
+
+
+bot = LedBot(command_prefix=prefix, intents=discord.Intents.all())
 LedukasSpam_channelID = int(os.environ.get('SPAM_CHANNEL_ID'))
 # Resolved in on_ready. Defined here so the `is None` guards that read it are
 # correct on their own terms rather than relying on on_ready having run first.
@@ -67,6 +81,7 @@ guilds_data = {
 @bot.event
 async def setup_hook():
     await load_cogs()
+    await start_health_server()
 
 
 async def load_cogs():
@@ -76,9 +91,9 @@ async def load_cogs():
             extension = f"{cogs_path}.{filename[:-3]}"  # Convert to module path
             try:
                 await bot.load_extension(extension)
-                print(f"Loaded cog: {extension}")
-            except Exception as e:
-                print(f"Failed to load cog {extension}: {e}")
+                log.info("Loaded cog: %s", extension)
+            except Exception:
+                log.exception("Failed to load cog %s", extension)
 
 
 ##---------------------------------------------  Commands
@@ -91,7 +106,7 @@ async def test(ctx):
 @bot.command()
 @commands.has_role("Moderator")
 async def led_stop(ctx):
-    print("Shutting down...")
+    log.info("Shutting down...")
     await ctx.send("Shutting down...")
     await bot.close()
  
@@ -104,9 +119,9 @@ async def wb_now(ctx):
             strategy = await Functions.get_cell_value('B4')
         
         await ctx.reply(f'**Current Week Boss Strategy:**\n\n{strategy}')
-    except Exception as e:
+    except Exception:
         await ctx.reply('Error fetching current week boss strategy. Please try again later!')
-        print(f"wb-now failed: {e}")
+        log.exception("wb-now failed")
 
 @bot.command(name='wb-next')
 @commands.has_any_role(*logic.GUILD_NAMES, "Moderator", "Honorary Aetherian")
@@ -117,9 +132,9 @@ async def wb_next(ctx):
             strategy = await Functions.get_cell_value('C2')
         
         await ctx.reply(f'**Next Week Boss Strategy:**\n\n{strategy}')
-    except Exception as e:
+    except Exception:
         await ctx.reply('Error fetching next week boss strategy. Please try again later!')
-        print(f"wb-next failed: {e}")
+        log.exception("wb-next failed")
 
 @bot.command()
 @commands.has_any_role(*logic.GUILD_NAMES, "Moderator", "Honorary Aetherian")
@@ -143,7 +158,7 @@ async def export_data(ctx):
         backup_path = run_manual_backup()
         await ctx.send(f"Backup created: `{backup_path.name}`")
     except Exception as e:
-        print(e)
+        log.exception("!backup failed")
         await ctx.send(f"Backup failed: {e}")
 
 # export members from discord
@@ -743,7 +758,7 @@ async def kick(ctx, IOguild, KickID):
         if member is None:
             role_warning = f"{Disp_result} was not found in the Discord server"
         else:
-            print(f"Found member to kick: {Disp_result}")
+            log.info("Found member to kick: %s", Disp_result)
             try:
                 role2give = discord.utils.get(guild.roles, name=roles_to_remove['giverole'])
                 if role2give is None:
@@ -756,7 +771,7 @@ async def kick(ctx, IOguild, KickID):
                     if role2remove is not None and role2remove in member.roles:
                         await member.remove_roles(role2remove)
             except Exception as e:
-                print(e)
+                log.exception("!kick: the Discord role cleanup failed")
                 role_warning = str(e)
 
     message = f"{Disp_result} has been kicked from {IOguild}"
@@ -786,7 +801,7 @@ async def mygains(ctx):
     memberships = [guild_name for guild_name in logic.GUILD_NAMES if guild_name in held]
 
     if not memberships:
-        print("No GP gains recorded")
+        log.info("No GP gains recorded")
         await ctx.send("No GP gains recorded yet")
         return
 
@@ -965,9 +980,9 @@ async def baba_ping():
         if guild and baba_role and baba_channel:
             await baba_channel.send(f"{baba_role.mention} The spiketrap is awaiting your death!")
         else:
-            print("baba_ping: guild/role/channel not found, skipping this hour")
-    except Exception as e:
-        print(f"baba_ping error: {e}")
+            log.error("baba_ping: guild/role/channel not found, skipping this hour")
+    except Exception:
+        log.exception("baba_ping error")
 
 #does weekly GP things
 async def run_weekly_gp(ack_channel=None, run_key=None, retry=False):
@@ -985,8 +1000,8 @@ async def run_weekly_gp(ack_channel=None, run_key=None, retry=False):
             # the run unended and says its report was lost.
             try:
                 Functions.mark_weekly_runs_ended()
-            except Exception as e:
-                print(f"could not mark the weekly run ended: {e}", file=sys.stderr)
+            except Exception:
+                log.exception("could not mark the weekly run ended")
 
 
 class WeeklyReportIncomplete(Exception):
@@ -1005,7 +1020,7 @@ async def _run_weekly_gp(ack_channel, run_key=None, retry=False):
     run); it only hears that the run finished, and only when it is a different
     channel.
     """
-    print("Starting weekly GP process")
+    log.info("Starting weekly GP process")
 
     # Mark the attempt before doing any work: the loop spaces its retries from
     # this, so a restart mid-cycle cannot run it again straight away.
@@ -1053,12 +1068,12 @@ async def _run_weekly_gp(ack_channel, run_key=None, retry=False):
         # during the cycle. Each writer commits its own -- write_game_roster
         # commits Functions.conn, and GP_databases commits the connection it
         # opens itself.
-        print("weekly GP calculated")
+        log.info("weekly GP calculated")
         backup_name = None
         try:
             backup_name = run_backup().name
         except Exception as e:
-            print(e)
+            log.exception("Weekly backup failed")
             report.append(logic.failure_embed("Weekly backup failed", e))
         content, embeds = logic.finish_weekly_report(
             logic.weekly_report_heading(run_key), report, backup_name, snapshot_note
@@ -1070,11 +1085,11 @@ async def _run_weekly_gp(ack_channel, run_key=None, retry=False):
             await send_embeds(LedukasSpam_channel, embeds, content)
             posted = True
         except Exception as e:
-            print(f"could not post the weekly report: {e}", file=sys.stderr)
+            log.exception("could not post the weekly report")
             try:
                 await LedukasSpam_channel.send(f"The weekly report could not be posted: {e}")
-            except Exception as fallback_error:
-                print(f"could not report that either: {fallback_error}", file=sys.stderr)
+            except Exception:
+                log.exception("could not report that either")
 
     # Raised only now, after the report is out, so the caller can say the run
     # had errors without suggesting a re-run that would redo the snapshot.
@@ -1123,7 +1138,7 @@ async def collect_guild_report(guild_name, report, sync_roles, today=None):
 
 
 def _record_failure(report, title, error):
-    traceback.print_exception(type(error), error, error.__traceback__)
+    log.error("%s", title, exc_info=error)
     report.append(logic.failure_embed(title, error))
     return error
 
@@ -1183,7 +1198,7 @@ async def GP_weekly_man(ctx, option: str = None):
         except Exception as e:
             # Caught so the mod sees why rather than on_command_error's generic
             # line -- which means logging it here, as that handler would have.
-            traceback.print_exception(type(e), e, e.__traceback__)
+            log.exception("!GP_weekly failed")
             await ctx.send(logic.format_manual_weekly_failure(
                 logic.redact_secrets(e), Functions.snapshot_taken(run_key)
             ))
@@ -1227,9 +1242,8 @@ async def gp_weekly_loop():
     # reads the database every tick of the week, not just in the 2 AM hour.
     try:
         await gp_weekly_tick()
-    except Exception as e:
-        print(f"weekly GP tick failed: {logic.redact_secrets(e)}", file=sys.stderr)
-        traceback.print_exception(type(e), e, e.__traceback__)
+    except Exception:
+        log.exception("weekly GP tick failed")
 
 
 async def gp_weekly_tick():
@@ -1244,7 +1258,7 @@ async def gp_weekly_tick():
         if LedukasSpam_channel is None:
             # Return before marking the attempt so a later tick can still run
             # it once the channel is cached.
-            print("gp_weekly_loop: mod channel not available, skipping this tick", file=sys.stderr)
+            log.error("gp_weekly_loop: mod channel not available, skipping this tick")
             return
         await scheduled_weekly_run(run_key, first_attempt=started_at is None)
     elif logic.snapshot_reminder_due(now, run_key, taken, reminded_at):
@@ -1287,16 +1301,15 @@ async def scheduled_weekly_run(run_key, first_attempt):
     try:
         await run_weekly_gp(run_key=run_key, retry=not first_attempt)
     except WeeklyReportIncomplete as e:
-        # Its traceback was already logged where it happened.
-        print(f"weekly GP job finished with errors: {e}", file=sys.stderr)
+        # A warning: the failure itself was logged, and counted, where it happened.
+        log.warning("weekly GP job finished with errors: %s", e)
         try:
             await LedukasSpam_channel.send(logic.format_weekly_incomplete(str(e)))
-        except Exception as send_error:
-            print(f"could not report weekly GP errors: {send_error}", file=sys.stderr)
+        except Exception:
+            log.exception("could not report weekly GP errors")
     except Exception as e:
         detail = logic.redact_secrets(e)
-        print(f"weekly GP job failed: {detail}", file=sys.stderr)
-        traceback.print_exception(type(e), e, e.__traceback__)
+        log.exception("weekly GP job failed")
         _weekly_last_error[run_key] = detail
         if not first_attempt:
             return
@@ -1306,8 +1319,8 @@ async def scheduled_weekly_run(run_key, first_attempt):
                     detail, retrying=not Functions.snapshot_taken(run_key), now=datetime.now()
                 )
             )
-        except Exception as send_error:
-            print(f"could not report weekly GP failure: {send_error}", file=sys.stderr)
+        except Exception:
+            log.exception("could not report weekly GP failure")
 
 ##---------------------------------------------  Invite auto-link
 
@@ -1320,7 +1333,10 @@ _invite_poll_failing = {}
 
 async def report_to_mods(text):
     if LedukasSpam_channel is None:
-        print(f"(mod channel unavailable) {text}", file=sys.stderr)
+        # The text goes in its own record: it can name members, and /health
+        # shows the newest error's message.
+        log.error("a mod-channel report was not posted: the channel is unavailable")
+        log.warning("the unposted report: %s", text)
         return
     await LedukasSpam_channel.send(text, allowed_mentions=discord.AllowedMentions.none())
 
@@ -1354,11 +1370,13 @@ async def send_embeds(destination, embeds, content=None):
 async def invite_poll_loop():
     # tasks.loop stops for good after an unhandled exception, and the only sign
     # would be invites that quietly never complete.
+    global _invite_poll_last_tick
     try:
         await invite_poll_tick()
-    except Exception as e:
-        print(f"invite poll tick failed: {logic.redact_secrets(e)}", file=sys.stderr)
-        traceback.print_exception(type(e), e, e.__traceback__)
+    except Exception:
+        log.exception("invite poll tick failed")
+    else:
+        _invite_poll_last_tick = epoch_now()
 
 
 @invite_poll_loop.before_loop
@@ -1396,7 +1414,7 @@ async def invite_poll_tick():
             await poll_guild_invites(IOguild)
         except Exception as e:
             detail = logic.redact_secrets(e)
-            print(f"invite poll for {IOguild} failed: {detail}", file=sys.stderr)
+            log.error("invite poll for %s failed: %s", IOguild, detail)
             if not _invite_poll_failing.get(IOguild):
                 _invite_poll_failing[IOguild] = True
                 if isinstance(e, FirebaseSignInError) and e.permanent:
@@ -1443,7 +1461,7 @@ async def poll_guild_invites(IOguild):
 
     outcome = Functions.refresh_game_roster(IOguild, rows, generation)
     if outcome.startswith('refused'):
-        print(f"{IOguild}_game not refreshed -- {outcome}", file=sys.stderr)
+        log.warning("%s_game not refreshed -- %s", IOguild, outcome)
 
 
 async def apply_invite_action(IOguild, action):
@@ -1514,8 +1532,7 @@ async def finish_invite(invite):
         try:
             member = await discord_guild.fetch_member(d_id)
         except discord.NotFound:
-            print(f"WARNING: {IOguild}: linked {character} to {d_id}, who is not in the server",
-                  file=sys.stderr)
+            log.warning("%s: linked %s to %s, who is not in the server", IOguild, character, d_id)
             Functions.set_invite_status(invite['id'], logic.INVITE_DONE)
             await report_to_mods(logic.format_invite_member_gone(IOguild, invite, character))
             return
@@ -1585,9 +1602,11 @@ async def remove_waiting_role(before, after):
         return
     try:
         await after.remove_roles(waiting, reason="Given a guild role")
-        print(f"Removed '{waiting.name}' from {after} (given a guild role)")
+        log.info("Removed '%s' from %s (given a guild role)", waiting.name, after)
     except discord.HTTPException as e:
-        print(f"Couldn't remove '{waiting.name}' from {after}: {e}", file=sys.stderr)
+        # The member in its own record: /health shows the newest error's message.
+        log.error("Couldn't remove '%s' from a member given a guild role: %s", waiting.name, e)
+        log.warning("the member was %s", after)
 
 ##---------------------------------------------  Errors
 # error messages for all commands
@@ -1601,8 +1620,7 @@ async def on_command_error(ctx, error):
     # Discord message and no console output -- which is why so many failures
     # looked like the bot simply ignoring the command.
     if logic.is_unexpected_command_error(error):
-        print(f"Unhandled error in command {ctx.command}:", file=sys.stderr)
-        traceback.print_exception(type(error), error, error.__traceback__)
+        log.error("Unhandled error in command %s", ctx.command, exc_info=error)
 
     # discord.py dispatches here *in addition to* a command's own @cmd.error
     # handler, so replying for a command that has one would double-message the
@@ -1618,13 +1636,13 @@ async def on_command_error(ctx, error):
 # gives a message in console once the bot goes live
 @bot.event
 async def on_ready():
-    print(f'Logged in with {bot.user.name} | {bot.user.id}')
+    log.info("Logged in with %s | %s", bot.user.name, bot.user.id)
     if not baba_ping.is_running():
         baba_ping.start()
     global LedukasSpam_channel
     LedukasSpam_channel = bot.get_channel(LedukasSpam_channelID)
     if LedukasSpam_channel is None:
-        print(f"WARNING: mod channel {LedukasSpam_channelID} not found; the weekly GP job cannot report")
+        log.error("mod channel %s not found; the weekly GP job cannot report", LedukasSpam_channelID)
     # Started only after the channel it writes to is resolved: an interval loop
     # runs its body immediately on start().
     if not invite_poll_loop.is_running():
@@ -1636,8 +1654,125 @@ async def on_ready():
     if not gp_weekly_loop.is_running():
         gp_weekly_loop.start()
     if None in (WELCOME_POST_CHANNEL_ID, WELCOME_INFO_CHANNEL_ID, ROLES_CHANNEL_ID):
-        print("WARNING: welcome channel ids are not all set in .env; invite auto-link "
-              "will link and give roles but skip the welcome", file=sys.stderr)
+        log.warning("welcome channel ids are not all set in .env; invite auto-link "
+                    "will link and give roles but skip the welcome")
+
+
+##---------------------------------------------  Health endpoint
+
+# Monotonic time the gateway connection was lost, or None while connected.
+# Set from the start: the bot isn't connected until its first on_ready.
+_discord_down_since = monotonic()
+# Epoch seconds the last invite-poll tick finished without raising. Most ticks
+# read no roster, and one guild's failed read doesn't raise -- see
+# _invite_poll_failing for those.
+_invite_poll_last_tick = None
+_weekly_health_failing = False
+_health_runner = None
+
+
+@bot.listen('on_disconnect')
+async def _note_disconnected():
+    global _discord_down_since
+    # Fires again on every failed reconnect attempt; the first one counts.
+    if _discord_down_since is None:
+        _discord_down_since = monotonic()
+
+
+@bot.listen('on_ready')
+@bot.listen('on_resumed')
+async def _note_connected():
+    global _discord_down_since
+    _discord_down_since = None
+
+
+async def start_health_server():
+    """Serve GET /health (see health.py). A bad setting or a port in use is
+    logged, not raised: setup_hook runs before login, and the bot must still
+    connect without its health page."""
+    global _health_runner
+    try:
+        _health_runner = await health.start_server(
+            health_report,
+            logic.parse_health_port(os.environ.get('HEALTH_PORT')),
+            logic.parse_allowed_addresses(os.environ.get('HEALTH_ALLOWED_IPS')),
+        )
+    except (ValueError, OSError):
+        log.exception("the health endpoint was not started")
+
+
+async def stop_health_server():
+    global _health_runner
+    if _health_runner is not None:
+        runner, _health_runner = _health_runner, None
+        await runner.cleanup()
+
+
+def health_report():
+    """(healthy, body) for GET /health. Only Discord being down for over two
+    minutes, or a background loop stopping, is unhealthy (logic.health_problems);
+    everything else is information. No names, ids or tokens go in."""
+    down_for = None if _discord_down_since is None else monotonic() - _discord_down_since
+    loops = {
+        'gp_weekly_loop': gp_weekly_loop.is_running(),
+        'invite_poll_loop': invite_poll_loop.is_running(),
+        'baba_ping': baba_ping.is_running(),
+    }
+    problems = logic.health_problems(down_for, loops)
+    now = epoch_now()
+    latency = bot.latency
+    errors, latest = recent_errors.summary(now)
+    return not problems, {
+        'status': 'unhealthy' if problems else 'ok',
+        'problems': problems,
+        'discord': {
+            'connected': down_for is None,
+            'disconnected_s': None if down_for is None else int(down_for),
+            # NaN without a websocket, which JSON can't carry.
+            'latency_ms': round(latency * 1000) if down_for is None and math.isfinite(latency) else None,
+        },
+        'loops': loops,
+        'invite_poll': {
+            'last_tick_age_s': None if _invite_poll_last_tick is None else int(now - _invite_poll_last_tick),
+            'failing': sorted(guild for guild, failing in _invite_poll_failing.items() if failing),
+        },
+        'weekly': weekly_health(),
+        'errors_24h': errors,
+        'last_error': latest[1] if latest else None,
+        'last_error_at': datetime.fromtimestamp(latest[0]).isoformat(timespec='seconds') if latest else None,
+    }
+
+
+def weekly_health():
+    """The latest weekly attempt for /health, or None before the first."""
+    global _weekly_health_failing
+    try:
+        last = Functions.last_weekly_run()
+        if last is None:
+            result = None
+        else:
+            run_key, started_at, ended_at, attempts = last
+            week = logic.snapshot_date(run_key)
+            result = {
+                'week': week.isoformat() if week else run_key,
+                # A job can be in progress before it writes its own row (!GP_weekly
+                # replies first); the newest row is then last week's, already ended.
+                'result': logic.weekly_run_result(
+                    ended_at is not None, Functions.snapshot_taken(run_key),
+                    Functions.weekly_job_depth > 0 and ended_at is None,
+                ),
+                'started_at': started_at,
+                'attempts': attempts,
+            }
+    except Exception:
+        # Reported, not raised: a 500 would read as the bot being down. Logged
+        # once per outage, or every dashboard poll would add an error.
+        if not _weekly_health_failing:
+            _weekly_health_failing = True
+            log.exception("health: could not read the weekly runs")
+        return {'result': 'unknown'}
+    _weekly_health_failing = False
+    return result
 
 
 async def report_interrupted_weekly_run():
@@ -1654,16 +1789,19 @@ async def report_interrupted_weekly_run():
             if attempts > 1 and retrying and not taken:
                 # A retry that died the same way: like a failed retry, logged
                 # only, so a crash on every attempt isn't a notice per restart.
-                print(f"weekly run {run_key} interrupted again (attempt {attempts})", file=sys.stderr)
+                log.error("weekly run %s interrupted again (attempt %s)", run_key, attempts)
             else:
                 await report_to_mods(logic.format_interrupted_weekly_run(
                     run_key, started_at, snapshot_taken=taken, retrying=retrying,
                 ))
             Functions.mark_weekly_runs_ended()
-    except Exception as e:
-        print(f"could not check for an interrupted weekly run: {e}", file=sys.stderr)
+    except Exception:
+        log.exception("could not check for an interrupted weekly run")
 
 if __name__ == "__main__":
-    bot.run(TOKEN)
+    logging.getLogger().addHandler(recent_errors)
+    # root_logger: discord.py's handler goes on the root logger, so this
+    # module's records reach the journal in the same format as its own.
+    bot.run(TOKEN, root_logger=True)
 
     conn.close()

@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta
 import sqlite3
-import inspect
+import logging
 import discord
 import os
 from dotenv import load_dotenv
@@ -12,6 +12,8 @@ from contextlib import contextmanager
 
 import logic
 from scripts.backup_db import run_manual_backup
+
+log = logging.getLogger(__name__)
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets.readonly"]
 CREDS = Credentials.from_service_account_file(
@@ -120,6 +122,16 @@ def interrupted_weekly_run():
     return c.execute(
         f"SELECT run_key, started_at, COALESCE(attempts, 1) FROM {WEEKLY_RUNS_TABLE} "
         "WHERE ended_at IS NULL AND started_at IS NOT NULL ORDER BY started_at DESC LIMIT 1"
+    ).fetchone()
+
+
+def last_weekly_run():
+    """(run_key, started_at, ended_at, attempts) of the latest weekly attempt,
+    or None before the first one. For /health."""
+    _ensure_weekly_runs_table()
+    return c.execute(
+        f"SELECT run_key, started_at, ended_at, COALESCE(attempts, 1) FROM {WEEKLY_RUNS_TABLE} "
+        "WHERE started_at IS NOT NULL ORDER BY started_at DESC LIMIT 1"
     ).fetchone()
 
 
@@ -261,7 +273,7 @@ async def GP_roles(bot, monthly_gp_df):
     if guild is None:
         # Every role lookup below hangs off this; without the check they all
         # fail with an unhelpful AttributeError on None.
-        print("GP_roles: Discord server not in cache, skipping the role sync")
+        log.error("GP_roles: Discord server not in cache, skipping the role sync")
         return "the Discord server was not in cache"
     # One member Discord refuses (a role above the bot's, say) used to abort
     # the sync for everyone after them, Monthly Top included.
@@ -272,7 +284,9 @@ async def GP_roles(bot, monthly_gp_df):
             await action(role)
             return True
         except discord.HTTPException as e:
-            print(f"GP_roles: could not update {member}: {e}")
+            # The member in its own record: /health shows the newest error's message.
+            log.error("GP_roles: could not update a member: %s", e)
+            log.warning("the member was %s", member)
             failures.append(f"{member.display_name}: {e}")
             return False
 
@@ -290,7 +304,7 @@ async def GP_roles(bot, monthly_gp_df):
 
         role2give = discord.utils.get(guild.roles, name=target_role_name)
         if role2give is None:
-            print(f"Role '{target_role_name}' does not exist in the Discord server, skipping")
+            log.error("Role '%s' does not exist in the Discord server, skipping", target_role_name)
             continue
         if role2give not in member.roles:
             if not await change(member.add_roles, member, role2give):
@@ -303,7 +317,7 @@ async def GP_roles(bot, monthly_gp_df):
                 lower_rank_name = logic.RANK_ROLE_NAMES[target_index - 1]
                 role2remove = discord.utils.get(guild.roles, name=lower_rank_name)
                 if role2remove is None:
-                    print(f"Role '{lower_rank_name}' does not exist, leaving it in place")
+                    log.error("Role '%s' does not exist, leaving it in place", lower_rank_name)
                 else:
                     await change(member.remove_roles, member, role2remove)
 
@@ -319,7 +333,7 @@ async def GP_roles(bot, monthly_gp_df):
     aeth_duck = discord.utils.get(guild.roles, name = 'Aetherian Duck')
     booster_duck = discord.utils.get(guild.roles, name = 'Booster (For DUCK)')
     if clammy is None:
-        print("Role 'Monthly Top' does not exist in the Discord server, skipping the Monthly Top sync")
+        log.error("Role 'Monthly Top' does not exist in the Discord server, skipping the Monthly Top sync")
         return logic.format_role_sync_status(
             "rank roles were synced, but the 'Monthly Top' role does not exist", failures
         )
@@ -327,7 +341,7 @@ async def GP_roles(bot, monthly_gp_df):
     # a missing 'Aetherian Duck' would reach add_roles(None) and crash.
     sync_ducks = aeth_duck is not None and booster_duck is not None
     if not sync_ducks:
-        print("'Aetherian Duck' or 'Booster (For DUCK)' does not exist, skipping the duck pairing")
+        log.error("'Aetherian Duck' or 'Booster (For DUCK)' does not exist, skipping the duck pairing")
     query = f"SELECT D_ID FROM {members_table} WHERE G_ID IN ({','.join(['?']*len(list_clammies))})"
     cursor = c.execute(query, list_clammies)
     rows = cursor.fetchall()
@@ -344,10 +358,10 @@ async def GP_roles(bot, monthly_gp_df):
     #give clammy
     for d_id in d_ids:
         member = guild.get_member(d_id)
-        print(member)
         if member is None:
-            print("member is None, error. Skipping")
+            log.warning("Monthly Top: Discord account %s is not in the server, skipping", d_id)
             continue
+        log.info("Monthly Top: %s", member)
         if clammy not in member.roles:
             await change(member.add_roles, member, clammy)
             if sync_ducks and booster_duck in member.roles:
@@ -381,7 +395,7 @@ def red_gp_report(monthly_gp_df, IOguild):
         )
         return logic.format_red_gp(IOguild, df_red_gp)
     except Exception as e:
-        print("line: " + str(inspect.currentframe().f_lineno) + "\n error: " + str(e))
+        log.exception("%s -- red GP failed", IOguild)
         return [logic.failure_embed(f"{IOguild} -- red GP failed", e)]
 
 def _table_columns(cursor, table):
@@ -471,7 +485,7 @@ def gp_audit_report(IOguild):
         sustained, spiked = logic.filter_gp_audit(members, estimated=estimated)
         return logic.section_embeds(IOguild, "GP audit", logic.format_gp_audit(sustained, spiked))
     except Exception as e:
-        print("line: " + str(inspect.currentframe().f_lineno) + "\n error: " + str(e))
+        log.exception("%s -- GP audit failed", IOguild)
         return [logic.failure_embed(f"{IOguild} -- GP audit failed", e)]
 
 
@@ -611,7 +625,7 @@ def links_report(IOguild, discord_guild=None):
             IOguild, "links", logic.format_links(character_conflicts, account_conflicts, gaps),
         )
     except Exception as e:
-        print("line: " + str(inspect.currentframe().f_lineno) + "\n error: " + str(e))
+        log.exception("%s -- links failed", IOguild)
         return [logic.failure_embed(f"{IOguild} -- links failed", e)]
 
 
@@ -761,7 +775,8 @@ async def whois(channel, term, discord_guild=None):
                 messages.append(message)
                 found_any = True
     except Exception as e:
-        print("line: " + str(inspect.currentframe().f_lineno) + "\n error: " + str(e))
+        # Not the term: it can be a member's name.
+        log.exception("!whois lookup failed")
         await channel.send(f"Error looking up '{term}': {e}")
         return
 
@@ -934,21 +949,21 @@ async def relink(channel, IOguild, g_id, target):
             return
         current_name = logic.character_name(live_characters[g_id])
     except Exception as e:
-        print("line: " + str(inspect.currentframe().f_lineno) + "\n error: " + str(e))
+        log.exception("!relink: reading %s failed", IOguild)
         await channel.send(f"Error reading {IOguild} before relinking: {e}")
         return
 
     try:
         backup_name = run_manual_backup().name
     except Exception as e:
-        print("line: " + str(inspect.currentframe().f_lineno) + "\n error: " + str(e))
+        log.exception("!relink: the safety backup failed")
         await channel.send(f"Refusing to relink: the safety backup failed ({e}).")
         return
 
     try:
         removed, kept, inserted = _relink_write(IOguild, g_id, current_name, target)
     except Exception as e:
-        print("line: " + str(inspect.currentframe().f_lineno) + "\n error: " + str(e))
+        log.exception("!relink: the write failed and was rolled back")
         await channel.send(f"Relink failed and was rolled back: {e}. Backup: `{backup_name}`")
         return
 
@@ -1241,7 +1256,7 @@ async def promotions_report(discord_guild, today=None):
         }
         return logic.format_promotions(logic.select_promotions(linked_gains, holders))
     except Exception as e:
-        print("line: " + str(inspect.currentframe().f_lineno) + "\n error: " + str(e))
+        log.exception("%s failed", title)
         return [logic.failure_embed(f"{title} failed", e)]
 
 
