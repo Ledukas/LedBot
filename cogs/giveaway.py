@@ -7,7 +7,7 @@ import json
 import Functions
 import logic
 
-WINNERS_FILE = "winners.json"
+WINNERS_FILE = str(Functions.DATA_DIR / "winners.json")
 
 class Giveaway(commands.Cog):
     def __init__(self, bot):
@@ -31,7 +31,7 @@ class Giveaway(commands.Cog):
         except FileNotFoundError:
             winners = []
                 
-        conn = sqlite3.connect('DatabaseLedBot.db')
+        conn = sqlite3.connect(Functions.DB_PATH)
         conn.execute("PRAGMA journal_mode=WAL")
         c = conn.cursor()
         try:

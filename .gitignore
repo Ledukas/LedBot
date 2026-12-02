@@ -21,3 +21,6 @@ venv/
 
 # Local tool state (DB Browser for SQLite session; machine-specific paths)
 *.sqbpro
+
+# Docker: the mounted data directory (database, backups, winners.json)
+data/

@@ -293,3 +293,28 @@ def test_closing_the_bot_stops_the_health_server(no_bot_run, monkeypatch):
     monkeypatch.setattr(LedBotCode.bot, "_closed", False)
     assert asyncio.run(go()) is False
     assert LedBotCode._health_runner is None
+
+
+class TestClockGate:
+    """The bot doesn't connect before NTP has set the clock (no RTC on the Pi)."""
+
+    def run(self, answers):
+        import LedBotCode
+        checks, pauses = iter(answers), []
+        LedBotCode.wait_for_clock_sync(check=lambda: next(checks), pause=pauses.append)
+        return pauses
+
+    def test_a_synced_clock_starts_at_once(self, no_bot_run):
+        assert self.run([True]) == []
+
+    def test_an_unsynced_clock_waits_until_synced(self, no_bot_run, caplog):
+        assert self.run([False, False, False, True]) == [5, 5, 5]
+        assert "waiting for the clock" in caplog.text
+
+    def test_an_unreadable_clock_starts_with_a_warning(self, no_bot_run, caplog):
+        assert self.run([None]) == []
+        assert "can't tell whether the clock is synchronized" in caplog.text
+
+    def test_the_kernel_check_reads_this_machine(self, no_bot_run):
+        import LedBotCode
+        assert LedBotCode.clock_synchronized() in (True, False, None)

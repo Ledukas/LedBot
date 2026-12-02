@@ -18,14 +18,18 @@ is still runnable standalone by hand any time (e.g. over SSH) if ever needed.
 
 import argparse
 import logging
+import os
 import sqlite3
 import sys
 from datetime import datetime
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DB_PATH = REPO_ROOT / "DatabaseLedBot.db"
-BACKUPS_DIR = REPO_ROOT / "Backups"
+# The bot's data directory when LEDBOT_DATA_DIR is set (the Docker image), as
+# in Functions.DATA_DIR; otherwise the repo root, wherever this is run from.
+DATA_DIR = Path(os.environ.get("LEDBOT_DATA_DIR") or REPO_ROOT)
+DB_PATH = DATA_DIR / "DatabaseLedBot.db"
+BACKUPS_DIR = DATA_DIR / "Backups"
 DB_STEM = "DatabaseLedBot"
 DEFAULT_RETENTION = 52  # ~1 year of backups at the weekly cadence data actually changes
 # !backup and the safety backup before a !relink. Named and counted apart from

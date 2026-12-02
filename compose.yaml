@@ -1,0 +1,32 @@
+name: ledbot
+
+services:
+  ledbot:
+    container_name: ledbot
+    build: .
+    restart: unless-stopped
+    # Python as PID 1 ignores SIGTERM, so every stop would wait for the SIGKILL.
+    init: true
+    ports:
+      # The Pi's cable address only. HEALTH_ALLOWED_IPS in .env is what limits
+      # who gets an answer; the port is fixed here, so HEALTH_PORT stays 8090.
+      - "192.168.68.120:8090:8090"
+    volumes:
+      # A directory, not the .db file: SQLite's -wal and -shm files must sit
+      # beside the database on the same mount.
+      - ./data:/data
+      # Files, not env_file/environment: those show up in `docker inspect`,
+      # which the Pi's Docker API proxy passes on to the dashboard PC.
+      - ./.env:/app/.env:ro
+      - ./service_account.json:/app/service_account.json:ro
+      # The weekly job runs at 2 AM local time and names its columns by the
+      # local date; without this the container would run on UTC.
+      - /etc/localtime:/etc/localtime:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      # 503 until it has logged in and started its loops; longer after a boot,
+      # while it waits for the clock to sync.
+      start_period: 2m

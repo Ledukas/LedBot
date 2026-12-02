@@ -1,0 +1,21 @@
+# Secrets are mounted at run time (compose.yaml), never baked into a layer.
+.env
+service_account.json
+
+# Runtime data lives in the mounted data/ directory.
+data/
+*.db
+*.db-wal
+*.db-shm
+winners.json
+Backups/
+
+# Development only.
+.git/
+venv/
+tests/
+__pycache__/
+.pytest_cache/
+*.sqbpro
+pi_pull_*/
+requirements-dev.txt

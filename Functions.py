@@ -9,6 +9,7 @@ from googleapiclient.discovery import build
 from google.oauth2.service_account import Credentials
 import asyncio
 from contextlib import contextmanager
+from pathlib import Path
 
 import logic
 from scripts.backup_db import run_manual_backup
@@ -22,9 +23,13 @@ CREDS = Credentials.from_service_account_file(
     )
 
 load_dotenv()
-# Relative on purpose: the bot runs from the repo root (systemd sets
-# WorkingDirectory). GP_databases opens its own connection on the same path.
-DB_PATH = 'DatabaseLedBot.db'
+# Where the database and winners.json live. The Docker image sets
+# LEDBOT_DATA_DIR to its mounted data directory: SQLite's -wal and -shm files
+# must sit beside the database, so the directory is mounted, not the file.
+# Unset, the paths stay relative to the working directory (the repo root under
+# systemd), as the tests rely on. GP_databases opens its own connection on DB_PATH.
+DATA_DIR = Path(os.environ.get('LEDBOT_DATA_DIR') or '.')
+DB_PATH = str(DATA_DIR / 'DatabaseLedBot.db')
 # WAL lets the weekly job and a moderator command touch the database at the
 # same moment without hitting "database is locked".
 conn = sqlite3.connect(DB_PATH)

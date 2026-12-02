@@ -7,10 +7,11 @@ import requests
 import urllib3
 from datetime import datetime
 import asyncio
+import ctypes
 import functools
 import logging
 import math
-from time import monotonic, time as epoch_now
+from time import monotonic, sleep, time as epoch_now
 
 import Functions
 import health
@@ -50,7 +51,7 @@ email_p = os.environ.get('EMAIL_P')
 
 # WAL lets the weekly job and a moderator command touch the database at the
 # same moment without hitting "database is locked".
-conn = sqlite3.connect('DatabaseLedBot.db')
+conn = sqlite3.connect(Functions.DB_PATH)
 conn.execute("PRAGMA journal_mode=WAL")
 
 # GP rank thresholds live in logic.RANK_THRESHOLDS (single source of truth).
@@ -1798,10 +1799,56 @@ async def report_interrupted_weekly_run():
     except Exception:
         log.exception("could not check for an interrupted weekly run")
 
+##---------------------------------------------  Startup
+
+# What adjtimex() returns while the kernel's STA_UNSYNC flag is set.
+TIME_ERROR = 5
+CLOCK_CHECK_SECONDS = 5
+
+
+def clock_synchronized():
+    """Whether an NTP client has synchronized the clock, or None where that
+    can't be read.
+
+    adjtimex() with no modes set only reads, so it needs no privileges and
+    works inside a container. It returns TIME_ERROR until the clock is synced:
+    the signal systemd-time-wait-sync waits for too.
+    """
+    try:
+        adjtimex = ctypes.CDLL(None).adjtimex
+    except (AttributeError, OSError, TypeError):
+        return None
+    state = adjtimex(ctypes.create_string_buffer(512))  # a zeroed struct timex
+    if state < 0:
+        return None
+    return state != TIME_ERROR
+
+
+def wait_for_clock_sync(check=clock_synchronized, pause=sleep):
+    """Hold the start until the clock is right. The Pi has no clock battery, so
+    after a boot it can be hours out until NTP syncs, and invites and the
+    weekly job are timed by the wall clock (see DEPLOY.md). systemd's
+    time-sync.target did this for the old unit; Docker's restart policy has no
+    equivalent, so the bot checks for itself."""
+    synced = check()
+    if synced is None:
+        log.warning("can't tell whether the clock is synchronized; starting anyway")
+        return
+    if not synced:
+        log.warning("waiting for the clock to be synchronized before connecting")
+        while synced is False:
+            pause(CLOCK_CHECK_SECONDS)
+            synced = check()
+        log.info("clock synchronized")
+
+
 if __name__ == "__main__":
+    # Before anything logs, rather than inside bot.run: discord.py's handler
+    # goes on the root logger, so this module's records reach the journal in
+    # the same format as its own.
+    discord.utils.setup_logging(root=True)
     logging.getLogger().addHandler(recent_errors)
-    # root_logger: discord.py's handler goes on the root logger, so this
-    # module's records reach the journal in the same format as its own.
-    bot.run(TOKEN, root_logger=True)
+    wait_for_clock_sync()
+    bot.run(TOKEN, log_handler=None)
 
     conn.close()

@@ -15,6 +15,7 @@ doubles as a preview of what a moderator will see.
 """
 
 import argparse
+import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -24,7 +25,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import logic
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DB_PATH = REPO_ROOT / "DatabaseLedBot.db"
+# As in scripts/backup_db.py: the bot's data directory when LEDBOT_DATA_DIR is set.
+DB_PATH = Path(os.environ.get("LEDBOT_DATA_DIR") or REPO_ROOT) / "DatabaseLedBot.db"
 
 
 def gp_snapshot_columns(cursor, table: str) -> list[str]:
