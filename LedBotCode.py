@@ -1844,9 +1844,12 @@ def wait_for_clock_sync(check=clock_synchronized, pause=sleep):
 
 if __name__ == "__main__":
     # Before anything logs, rather than inside bot.run: discord.py's handler
-    # goes on the root logger, so this module's records reach the journal in
-    # the same format as its own.
-    discord.utils.setup_logging(root=True)
+    # goes on the root logger, so this module's records reach the log in the
+    # same format as its own. Its plain format, given explicitly: it picks a
+    # colour one inside Docker, which fills `docker logs` with escape codes.
+    discord.utils.setup_logging(root=True, formatter=logging.Formatter(
+        '[{asctime}] [{levelname:<8}] {name}: {message}', '%Y-%m-%d %H:%M:%S', style='{',
+    ))
     logging.getLogger().addHandler(recent_errors)
     wait_for_clock_sync()
     bot.run(TOKEN, log_handler=None)
