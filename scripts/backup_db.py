@@ -31,11 +31,11 @@ DATA_DIR = Path(os.environ.get("LEDBOT_DATA_DIR") or REPO_ROOT)
 DB_PATH = DATA_DIR / "DatabaseLedBot.db"
 BACKUPS_DIR = DATA_DIR / "Backups"
 DB_STEM = "DatabaseLedBot"
-DEFAULT_RETENTION = 52  # ~1 year of backups at the weekly cadence data actually changes
+DEFAULT_RETENTION = 5  # five weeks at the weekly cadence data actually changes
 # !backup and the safety backup before a !relink. Named and counted apart from
-# the weekly ones, so a burst of relinks can't push a year of weekly history out.
+# the weekly ones, so a burst of relinks can't push the weekly history out.
 MANUAL_STEM = "DatabaseLedBot-manual"
-MANUAL_RETENTION = 20
+MANUAL_RETENTION = 5
 
 log = logging.getLogger(__name__)
 
